@@ -1,0 +1,165 @@
+name: Build Release
+
+# Rig-Meters を Linux (AppImage), Windows (NSISインストーラー), macOS (dmg) 向けに
+# ビルドする。バージョンタグ push時、または workflow_dispatch で
+# リリースを作らずに個別プラットフォームのテストビルドもできる。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Manual test build (no release) — which platform(s)?"
+        required: false
+        default: "linux"
+        type: choice
+        options:
+          - linux
+          - windows
+          - macos
+          - all
+
+jobs:
+  build-linux:
+    name: Build Linux (AppImage)
+    runs-on: ubuntu-22.04
+    if: |
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && contains(fromJSON('["linux","all"]'), github.event.inputs.platforms))
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libegl1 libxkbcommon0 libdbus-1-3 libfuse2
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm --onefile --name "Rig-Meters" rig_meter_gui.py
+
+      - name: Create AppImage
+        run: bash scripts/build-appimage.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: dist/Rig-Meters-x86_64.AppImage
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: dist/Rig-Meters-x86_64.AppImage
+          make_latest: true
+          overwrite_files: true
+
+  build-windows:
+    name: Build Windows (.exe)
+    runs-on: windows-latest
+    if: |
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && contains(fromJSON('["windows","all"]'), github.event.inputs.platforms))
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt pyinstaller pillow
+
+      - name: Generate icon.ico
+        run: python scripts/generate_ico.py
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm --windowed --onefile --name "Rig-Meters" --icon assets/icon.ico rig_meter_gui.py
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $nsisCandidates = @(
+            "C:\Program Files (x86)\NSIS\makensis.exe",
+            "C:\Program Files\NSIS\makensis.exe"
+          )
+          $makensis = $nsisCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = $nsisCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $makensis) { throw "makensis.exe not found after install" }
+          "$(Split-Path $makensis)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build NSIS installer
+        run: makensis scripts\installer.nsi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/Rig-Meters-Setup.exe
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: dist/Rig-Meters-Setup.exe
+          make_latest: true
+          overwrite_files: true
+
+  build-macos:
+    name: Build macOS (.dmg)
+    runs-on: macos-14
+    if: |
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && contains(fromJSON('["macos","all"]'), github.event.inputs.platforms))
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt pyinstaller
+
+      - name: Generate icon.icns
+        run: bash scripts/generate-icns.sh
+
+      - name: Build with PyInstaller
+        run: pyinstaller --noconfirm --windowed --name "Rig-Meters" --icon assets/icon.icns rig_meter_gui.py
+
+      - name: Create DMG
+        run: bash scripts/build-dmg.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/Rig-Meters.dmg
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: dist/Rig-Meters.dmg
+          make_latest: true
+          overwrite_files: true

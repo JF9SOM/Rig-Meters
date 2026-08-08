@@ -1,20 +1,32 @@
 # Rig-Meters
 
+[English](README.en.md)
+
 rigctld（ctld-launcher で起動済みのもの）に接続し、ALC / SWR / Power を
-針メーター風にデスクトップ表示する、Mac向けのシンプルなPythonアプリ。
+針メーター風にデスクトップ表示する、シンプルなPythonアプリ。
 
 - 通信は rigctld とのTCPソケット通信のみ（Hamlibライブラリ本体には依存しない）
 - GUIは PySide6 の QPainter による自作ニードルメーター
 - ポーリング間隔はデフォルト3秒（他のCAT通信を妨害しないため、短周期にはしない）
+
+## ダウンロード（インストーラー）
+
+Mac / Windows / Linux 向けのビルド済みインストーラーを
+[Releases](https://github.com/JF9SOM/Rig-Meters/releases) に用意している。
+Python環境が不要な場合はそちらを利用すること。
+
+- macOS: `Rig-Meters.dmg`
+- Windows: `Rig-Meters-Setup.exe`
+- Linux: `Rig-Meters-x86_64.AppImage`
 
 ## 前提
 
 - **ctld-launcher で rigctld を起動しておくこと。**
   このアプリは rigctld（デフォルト: `localhost:4532`）にTCP接続するだけで、
   rigctld 自体の起動・リグとのCAT接続確立は行わない。
-- Python3（Homebrewなどでインストール済みであること）
+- Python3（Homebrewなどでインストール済みであること。ソースから実行する場合のみ必要）
 
-## セットアップ
+## セットアップ（ソースから実行する場合）
 
 ```bash
 cd Rig-Meters

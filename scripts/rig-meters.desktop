@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Rig-Meters
+Comment=rigctld ALC/SWR/Power needle meters
+Exec=Rig-Meters
+Icon=Rig-Meters
+Categories=HamRadio;Utility;
+Terminal=false

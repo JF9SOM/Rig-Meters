@@ -3,3 +3,10 @@ __pycache__/
 *.pyc
 .DS_Store
 .claude/
+
+# ビルド成果物（CIで都度生成する）
+dist/
+build/
+*.spec
+assets/icon.icns
+assets/icon.ico
