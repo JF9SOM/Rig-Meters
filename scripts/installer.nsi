@@ -1,13 +1,15 @@
 ; installer.nsi
 ; dist\Rig-Meters.exe (PyInstallerでビルド済み) を Windows インストーラーに固める。
 ; リポジトリルートから `makensis scripts\installer.nsi` で実行する想定。
+; NSISの相対パスはこの.nsiファイル自身のディレクトリ(scripts\)基準になるため、
+; リポジトリルートの dist\ を指すには ..\dist\ とする。
 
 !define APP_NAME "Rig-Meters"
 !define EXE_NAME "Rig-Meters.exe"
 !define COMPANY_NAME "JF9SOM"
 
 Name "${APP_NAME}"
-OutFile "dist\${APP_NAME}-Setup.exe"
+OutFile "..\dist\${APP_NAME}-Setup.exe"
 InstallDir "$PROGRAMFILES64\${APP_NAME}"
 RequestExecutionLevel admin
 Unicode true
@@ -19,7 +21,7 @@ UninstPage instfiles
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  File "dist\${EXE_NAME}"
+  File "..\dist\${EXE_NAME}"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${EXE_NAME}"
