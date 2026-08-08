@@ -21,11 +21,11 @@ import math
 import socket
 import sys
 
-from PySide6.QtCore import Qt, QTimer, QPointF
+from PySide6.QtCore import Qt, QTimer, QPointF, QRectF
 from PySide6.QtGui import QPainter, QPen, QColor, QFont, QAction
 from PySide6.QtWidgets import (
-    QApplication, QWidget, QHBoxLayout, QVBoxLayout, QMainWindow,
-    QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QSpinBox,
+    QApplication, QWidget, QVBoxLayout, QMainWindow,
+    QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QSpinBox, QDoubleSpinBox,
 )
 
 
@@ -61,90 +61,150 @@ class RigctldClient:
             return None
 
 
+def auto_ticks(min_val: float, max_val: float, unit: str = "", count: int = 4):
+    """min〜maxを等間隔に分割した目盛り [(位置比率0〜1, ラベル), ...] を作る。
+    数値ラベルは両端(min/max)のみ表示し、間の目盛り線はラベルなしで残す
+    （最大値がユーザー設定で変わると中間の数値が半端な小数になりやすいため）。"""
+    span = max_val - min_val
+    decimals = 0 if span >= 10 else (1 if span >= 1 else 2)
+    ticks = []
+    for i in range(count):
+        ratio = i / (count - 1)
+        if i == 0 or i == count - 1:
+            value = min_val + span * ratio
+            label = f"{value:.{decimals}f}{unit}"
+        else:
+            label = ""
+        ticks.append((ratio, label))
+    return ticks
+
+
+def log_ratio(value: float, max_val: float, floor: float = 1.0) -> float:
+    """実機のパワーメーターのような対数スケールでの位置比率(0〜1)を返す。"""
+    value = max(floor, min(value, max_val))
+    if max_val <= floor:
+        return 0.0
+    return math.log10(value / floor) / math.log10(max_val / floor)
+
+
+def log_ticks(max_val: float, unit: str = "", floor: float = 1.0):
+    """floor(既定1)〜max_valの範囲で 1-3-10-30-100... 系列の対数目盛りを作る。"""
+    candidates = []
+    magnitude = floor
+    while magnitude <= max_val:
+        candidates.append(magnitude)
+        candidates.append(magnitude * 3)
+        magnitude *= 10
+    candidates = [v for v in candidates if floor <= v <= max_val]
+    if not candidates or candidates[-1] < max_val * 0.95:
+        candidates.append(max_val)
+
+    ticks = []
+    for v in candidates:
+        label = f"{v:.0f}{unit}" if v == round(v) else f"{v:.1f}{unit}"
+        ticks.append((log_ratio(v, max_val, floor), label))
+    return ticks
+
+
 # ---------------------------------------------------------------------------
-# 針メーターウィジェット
+# 横棒メーターウィジェット（FT-991等の実機メーター表示を模した下側目盛り付き）
 # ---------------------------------------------------------------------------
-class NeedleMeter(QWidget):
+class BarMeter(QWidget):
     def __init__(self, title: str, min_val: float, max_val: float,
-                 unit: str = "", parent=None):
+                 unit: str = "", color: QColor = QColor(80, 160, 230),
+                 ticks=None, scale: str = "linear", log_floor: float = 1.0,
+                 parent=None):
         super().__init__(parent)
         self.title = title
         self.min_val = min_val
         self.max_val = max_val
         self.unit = unit
+        self.color = color
+        self.fixed_ticks = ticks  # Noneなら現在のmax_valから自動生成
+        self.scale = scale  # "linear" または "log"
+        self.log_floor = log_floor
         self.value = min_val
-        self.setMinimumSize(180, 165)
+        self.setMinimumSize(440, 100)
 
     def set_value(self, value: float):
         self.value = max(self.min_val, min(self.max_val, value))
         self.update()
+
+    def set_max(self, max_val: float):
+        self.max_val = max_val
+        self.value = max(self.min_val, min(self.max_val, self.value))
+        self.update()
+
+    def _ratio(self, value: float) -> float:
+        if self.scale == "log":
+            return log_ratio(value, self.max_val, self.log_floor)
+        if self.max_val <= self.min_val:
+            return 0.0
+        return max(0.0, min(1.0, (value - self.min_val) / (self.max_val - self.min_val)))
+
+    def _ticks(self):
+        if self.fixed_ticks is not None:
+            return self.fixed_ticks
+        if self.scale == "log":
+            return log_ticks(self.max_val, self.unit, self.log_floor)
+        return auto_ticks(self.min_val, self.max_val, self.unit)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
         w, h = self.width(), self.height()
-        cx = w / 2
-        radius = min(w, h) * 0.38
+        label_w = 92
 
-        # 目盛りの角度範囲（時計の7時〜5時方向、270度スイープの下半分バージョン）
-        start_angle = 210   # 度（度数法, 0度=右方向, 反時計回り）
-        sweep_angle = -240  # 時計回りに240度分
+        bar_left = label_w
+        bar_right = w - 12
+        bar_top = h * 0.32
+        bar_bottom = h * 0.58
+        bar_h = bar_bottom - bar_top
 
-        # アークは start_angle=210°/-30° で開いているため、実際の縦幅は
-        # 半径2つ分ではなく「上端(cy-radius)〜開口部(cy+radius*0.5)」の1.5radius分。
-        # タイトル・数値テキストの高さも合わせて逆算し、
-        # 円弧の上の余白と数値テキスト下の余白が等しくなる位置に中心を置く。
-        title_h, value_h = 18, 18
-        gap_arc_title, gap_title_value = 6, 2
-        text_block_h = gap_arc_title + title_h + gap_title_value + value_h
-        margin = max((h - text_block_h - radius * 1.5) / 2, 2)
-        cy = margin + radius
+        # ラベル（タイトル＋現在値）
+        painter.setPen(self.color)
+        painter.setFont(QFont("Sans", 13, QFont.Bold))
+        painter.drawText(0, int(bar_top - 22), label_w - 8, 20, Qt.AlignLeft, self.title)
 
-        # 背景アーク
-        pen = QPen(QColor(80, 80, 80), 6)
-        painter.setPen(pen)
-        painter.drawArc(
-            int(cx - radius), int(cy - radius), int(radius * 2), int(radius * 2),
-            start_angle * 16, sweep_angle * 16,
-        )
+        painter.setPen(QColor(60, 60, 60))
+        painter.setFont(QFont("Sans", 20))
+        if self.unit == "W":
+            value_text = f"{math.floor(self.value):d} {self.unit}"
+        else:
+            value_text = f"{self.value:.2f} {self.unit}".strip()
+        painter.drawText(0, int(bar_bottom - 26), label_w - 4, 30, Qt.AlignLeft, value_text)
 
-        # 針
-        ratio = (self.value - self.min_val) / (self.max_val - self.min_val)
-        needle_angle_deg = start_angle + sweep_angle * ratio
-        needle_angle_rad = math.radians(needle_angle_deg)
-        needle_len = radius * 0.85
-        nx = cx + needle_len * math.cos(needle_angle_rad)
-        ny = cy - needle_len * math.sin(needle_angle_rad)
+        # 空バー（トラック）
+        painter.setPen(QPen(QColor(120, 120, 120), 1))
+        painter.setBrush(QColor(235, 235, 235))
+        painter.drawRect(QRectF(bar_left, bar_top, bar_right - bar_left, bar_h))
 
-        # 針の色：SWR系は高いと危険域を赤くする、それ以外は緑固定でも可
-        needle_color = QColor(220, 40, 40) if ratio > 0.8 else QColor(30, 160, 60)
-        painter.setPen(QPen(needle_color, 3))
-        painter.drawLine(QPointF(cx, cy), QPointF(nx, ny))
+        # 現在値まで塗りつぶし
+        ratio = self._ratio(self.value)
+        fill_w = (bar_right - bar_left) * ratio
+        if fill_w > 0:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(self.color)
+            painter.drawRect(QRectF(bar_left, bar_top, fill_w, bar_h))
 
-        # 中心の軸
-        painter.setBrush(QColor(40, 40, 40))
-        painter.setPen(Qt.NoPen)
-        painter.drawEllipse(QPointF(cx, cy), 5, 5)
-
-        # タイトルと数値。アーク開口部のすぐ下から積み上げて配置する。
-        title_top = cy + radius * 0.5 + gap_arc_title
-        value_top = title_top + title_h + gap_title_value
-
-        painter.setPen(QColor(20, 20, 20))
-        painter.setFont(QFont("Sans", 11, QFont.Bold))
-        painter.drawText(0, int(title_top), w, title_h, Qt.AlignCenter, self.title)
-
-        painter.setFont(QFont("Sans", 13))
-        value_text = f"{self.value:.1f} {self.unit}".strip()
-        painter.drawText(0, int(value_top), w, value_h, Qt.AlignCenter, value_text)
+        # 下側の目盛り（実機のS/SWR/POメーターのような固定位置の目盛り）
+        painter.setPen(QPen(QColor(80, 80, 80), 1))
+        painter.setFont(QFont("Sans", 8))
+        for tick_ratio, label in self._ticks():
+            x = bar_left + (bar_right - bar_left) * tick_ratio
+            painter.drawLine(QPointF(x, bar_bottom), QPointF(x, bar_bottom + 4))
+            painter.drawText(
+                QRectF(x - 20, bar_bottom + 5, 40, 14), Qt.AlignCenter, label,
+            )
 
 
 # ---------------------------------------------------------------------------
 # 接続設定ダイアログ
 # ---------------------------------------------------------------------------
 class SettingsDialog(QDialog):
-    def __init__(self, host: str, poll_interval_sec: int, parent=None):
+    def __init__(self, host: str, poll_interval_sec: int, power_max_watts: float,
+                 alc_max: float, parent=None):
         super().__init__(parent)
         self.setWindowTitle("設定")
 
@@ -154,9 +214,22 @@ class SettingsDialog(QDialog):
         self.interval_spin.setSuffix(" 秒")
         self.interval_spin.setValue(poll_interval_sec)
 
+        self.power_max_spin = QSpinBox()
+        self.power_max_spin.setRange(1, 2000)
+        self.power_max_spin.setSuffix(" W")
+        self.power_max_spin.setValue(int(power_max_watts))
+
+        self.alc_max_spin = QDoubleSpinBox()
+        self.alc_max_spin.setRange(0.01, 2.0)
+        self.alc_max_spin.setSingleStep(0.05)
+        self.alc_max_spin.setDecimals(2)
+        self.alc_max_spin.setValue(alc_max)
+
         form = QFormLayout()
         form.addRow("IPアドレス:", self.host_edit)
         form.addRow("ポーリング間隔:", self.interval_spin)
+        form.addRow("Power最大値:", self.power_max_spin)
+        form.addRow("ALC最大値:", self.alc_max_spin)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -167,18 +240,43 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def values(self):
-        return self.host_edit.text().strip(), self.interval_spin.value()
+        return (
+            self.host_edit.text().strip(),
+            self.interval_spin.value(),
+            self.power_max_spin.value(),
+            self.alc_max_spin.value(),
+        )
 
 
 # ---------------------------------------------------------------------------
 # メインウィンドウ
 # ---------------------------------------------------------------------------
 class MeterWindow(QMainWindow):
-    # レンジはリグ・rigctldモデル定義に応じて要調整
+    # レンジ・目盛りはリグ・rigctldモデル定義に応じて要調整。
+    # SWRは実機のSWRメーターと同じ意味の値(1.0〜5.0)なので、
+    # 実機同様の目盛り位置（低い値ほど間隔が詰まる）を固定で持たせている。
     METER_CONFIG = {
-        "ALC": {"level_name": "ALC", "min": 0.0, "max": 1.0, "unit": ""},
-        "SWR": {"level_name": "SWR", "min": 1.0, "max": 5.0, "unit": ""},
-        "Power": {"level_name": "RFPOWER", "min": 0.0, "max": 1.0, "unit": ""},
+        "SWR": {
+            "level_name": "SWR", "min": 1.0, "max": 5.0, "unit": "",
+            "color": QColor(90, 170, 90),
+            "ticks": [
+                (0.0, "1.0"), (0.17, "1.5"), (0.32, "2.0"),
+                (0.52, "3.0"), (0.78, "5.0"), (1.0, "∞"),
+            ],
+            "scale": "linear",
+        },
+        "Power": {
+            "level_name": "RFPOWER_METER_WATTS", "min": 0.0, "max": 50.0, "unit": "W",
+            "color": QColor(220, 70, 60),
+            "ticks": None,  # 対数目盛りを自動生成
+            "scale": "log",
+        },
+        "ALC": {
+            "level_name": "ALC", "min": 0.0, "max": 0.3, "unit": "",
+            "color": QColor(70, 120, 220),
+            "ticks": None,  # 最大値から自動生成（設定画面で変更可）
+            "scale": "linear",
+        },
     }
 
     def __init__(self, host="localhost", port=4532, poll_interval_sec=3):
@@ -197,10 +295,13 @@ class MeterWindow(QMainWindow):
         layout = QVBoxLayout(central)
         layout.setContentsMargins(12, 12, 12, 12)
 
-        meters_layout = QHBoxLayout()
-        self.meters: dict[str, NeedleMeter] = {}
+        meters_layout = QVBoxLayout()
+        self.meters: dict[str, BarMeter] = {}
         for name, cfg in self.METER_CONFIG.items():
-            meter = NeedleMeter(name, cfg["min"], cfg["max"], cfg["unit"])
+            meter = BarMeter(
+                name, cfg["min"], cfg["max"], cfg["unit"],
+                color=cfg["color"], ticks=cfg["ticks"], scale=cfg["scale"],
+            )
             self.meters[name] = meter
             meters_layout.addWidget(meter)
         layout.addLayout(meters_layout)
@@ -219,12 +320,17 @@ class MeterWindow(QMainWindow):
                 self.meters[name].set_value(value)
 
     def open_settings_dialog(self):
-        dialog = SettingsDialog(self.client.host, self.timer.interval() // 1000, self)
+        dialog = SettingsDialog(
+            self.client.host, self.timer.interval() // 1000,
+            self.meters["Power"].max_val, self.meters["ALC"].max_val, self,
+        )
         if dialog.exec() == QDialog.Accepted:
-            host, poll_interval_sec = dialog.values()
+            host, poll_interval_sec, power_max_watts, alc_max = dialog.values()
             if host:
                 self.client.host = host
             self.timer.setInterval(poll_interval_sec * 1000)
+            self.meters["Power"].set_max(power_max_watts)
+            self.meters["ALC"].set_max(alc_max)
 
 
 def main():
